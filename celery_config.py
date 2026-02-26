@@ -11,7 +11,6 @@ celery_app = Celery(
     include=['tasks']
 )
 
-# تنظیمات Celery
 celery_app.conf.update(
     task_serializer='json',
     accept_content=['json'],
@@ -19,7 +18,7 @@ celery_app.conf.update(
     timezone='Asia/Tehran',
     enable_utc=True,
     task_track_started=True,
-    task_time_limit=120,  # حداکثر 2 دقیقه برای هر تسک
-    worker_prefetch_multiplier=1,  # فقط یک تسک در هر زمان (سریالی)
+    task_time_limit=120,
+    worker_prefetch_multiplier=1,   # سریالی: یک تسک در هر زمان
     worker_max_tasks_per_child=50,
 )

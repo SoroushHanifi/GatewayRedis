@@ -1,70 +1,85 @@
 # ============================================================
-# tasks.py - تسک‌های Celery
+# tasks.py - تسک‌های Celery برای سرویس classify
 # ============================================================
 
 from celery_config import celery_app
+from storage import update_request_result, update_request_error
 import requests
 import logging
+import time
 
 logger = logging.getLogger(__name__)
 
-# آدرس سرویس داخلی LLM (بدون دسترسی از اینترنت)
-LLM_SERVICE_URL = "http://193.162.129.7:8002/predict"
+# آدرس سرویس داخلی LLM
+LLM_SERVICE_URL = "http://193.162.129.7:8002/classify"
+
+HEADERS = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:148.0) Gecko/20100101 Firefox/148.0',
+    'Accept': 'application/json',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Content-Type': 'application/json',
+    'Connection': 'keep-alive',
+    'Pragma': 'no-cache',
+    'Cache-Control': 'no-cache',
+}
+
 
 @celery_app.task(bind=True, max_retries=3)
-def process_llm_request(self, messages: str, model: str, temperature: float, max_tokens: int):
+def process_classify_request(
+    self,
+    request_id: str,
+    message: str,
+    mode: str,
+    model: str,
+    temperature: float,
+):
     """
-    ارسال درخواست به سرویس LLM
-    این تسک دونه دونه اجرا می‌شود (به خاطر worker_prefetch_multiplier=1)
+    ارسال درخواست به سرویس classify و ذخیره نتیجه در Redis
     """
+    start_time = time.time()
+
     try:
-        logger.info(f"Processing request for message: {messages[:50]}...")
-        
+        logger.info(f"[{request_id}] Processing classify for: {message[:60]}...")
+
         payload = {
-            "messages": messages,
+            "message": message,
+            "mode": mode,
             "model": model,
             "temperature": temperature,
-            "max_tokens": max_tokens
         }
-        
-        headers = {
-            'Content-Type': 'application/json',
-            'Accept': '*/*',
-            'Connection': 'keep-alive'
-        }
-        
-        # ارسال درخواست به سرویس LLM با timeout
+
         response = requests.post(
             LLM_SERVICE_URL,
             json=payload,
-            headers=headers,
-            timeout=60  # 60 ثانیه timeout
+            headers=HEADERS,
+            timeout=60,
         )
-        
         response.raise_for_status()
         result = response.json()
-        
-        logger.info(f"Successfully processed request")
-        return {
-            "status": "success",
-            "prediction": result,
-            "message": messages
-        }
-        
+
+        duration_ms = (time.time() - start_time) * 1000
+        update_request_result(request_id, result, duration_ms)
+
+        logger.info(f"[{request_id}] Completed in {duration_ms:.0f}ms")
+        return {"status": "success", "request_id": request_id, "result": result}
+
     except requests.exceptions.Timeout:
-        logger.error("Request timeout")
-        # retry با تاخیر 10 ثانیه
-        raise self.retry(countdown=10, exc=Exception("Timeout"))
-        
+        duration_ms = (time.time() - start_time) * 1000
+        error_msg = "Request timeout after 60s"
+        logger.error(f"[{request_id}] {error_msg}")
+        update_request_error(request_id, error_msg, duration_ms)
+        raise self.retry(countdown=10, exc=Exception(error_msg))
+
     except requests.exceptions.RequestException as e:
-        logger.error(f"Request failed: {str(e)}")
-        # retry با تاخیر 5 ثانیه
+        duration_ms = (time.time() - start_time) * 1000
+        error_msg = f"HTTP error: {str(e)}"
+        logger.error(f"[{request_id}] {error_msg}")
+        update_request_error(request_id, error_msg, duration_ms)
         raise self.retry(countdown=5, exc=e)
-        
+
     except Exception as e:
-        logger.error(f"Unexpected error: {str(e)}")
-        return {
-            "status": "error",
-            "error": str(e),
-            "message": messages
-        }
+        duration_ms = (time.time() - start_time) * 1000
+        error_msg = f"Unexpected error: {str(e)}"
+        logger.error(f"[{request_id}] {error_msg}")
+        update_request_error(request_id, error_msg, duration_ms)
+        return {"status": "error", "request_id": request_id, "error": error_msg}
